@@ -137,6 +137,10 @@ a:hover{color:var(--green-deep)}
 .grip{margin:10px auto 0;width:64px;height:5px;border-radius:999px;background:var(--line);cursor:ns-resize}
 
 /* ---------- Neue Texte ---------- */
+.batch-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}
+#promptDialog{border:0;color:var(--tx)}
+#promptDialog::backdrop{background:var(--ct_overlay)}
+#promptToCopy{width:100%;padding:12px;font:inherit;line-height:1.5;background:var(--inset);border:0;border-radius:10px}
 .newgrid{display:flex;gap:12px;margin-top:16px}
 .stack{padding:9px 16px 11px;border-radius:10px;background:var(--inset)}
 .stack .cap{font-size:12.5px;color:var(--tx2)}

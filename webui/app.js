@@ -343,6 +343,61 @@ async function loadRows(quiet, selectOpen = false) {
 }
 
 /* ---------- Neue Texte ---------- */
+function buildBatchPrompt(mode, model, hasPrefix) {
+  const wordMode = mode === "Einzelwort";
+  const guidance = wordMode
+    ? "Gib pro Aufnahme genau ein deutsches Wort in der gewünschten Wortform aus. Füge weder einen Artikel noch Satzzeichen hinzu. Die App ergänzt die Einleitung für den Schnitt selbst."
+    : "Schreibe so, wie jemand sprechen würde. Ein klarer Gedanke und meist ein bis zwei kurze Sätze pro Aufnahme genügen. Setze Kommas für kurze Sprechpausen und Punkte für abgeschlossene Gedanken. Vermittle Gefühle durch die Wortwahl, etwa „Wie schön, dass du da bist!“.";
+  const format = hasPrefix
+    ? "Gib nur den Sprechtext aus. Die App vergibt die IDs aus dem eingestellten Präfix."
+    : "Das Feld für den ID-Präfix ist leer. Gib jede Zeile im Format ID | Sprechtext aus. Verwende pro Zeile eine eindeutige, zum Inhalt passende ID aus Kleinbuchstaben, Ziffern und Unterstrichen.";
+  const example = wordMode ? "Handtuch" : "Wohin gehört das Handtuch?";
+  const lines = [
+    "Schreibe deutsche Sprechtexte für TTS Studio. ElevenLabs vertont jeden Eintrag einzeln" + (model ? " mit dem Modell " + model : "") + ". Richte dich nach meinem Thema, meiner Zielgruppe und der gewünschten Anzahl. Fehlt das Thema, frage zuerst danach.",
+    "Die App hat zwei Modi. Einzelwort erzeugt eine Aufnahme pro Wort. Normal vertont einen Satz oder eine kurze Passage am Stück. Für diesen gesamten Batch ist „" + mode + "“ gewählt.",
+    guidance,
+  ];
+  if (!wordMode) {
+    lines.push("Schreibe Zahlen, Maße und Abkürzungen so, wie sie gesprochen werden sollen, etwa „drei Minuten“.");
+    if (model === "eleven_v3" || model === "eleven_v4") {
+      lines.push("Dieses Modell kennt Audio-Tags wie [whispers] und unterstützt keine SSML-Pausen. Für diese App soll der Text genau dem hörbaren Wortlaut entsprechen. Lass deshalb Audio-Tags, Regieanweisungen und Markup weg.");
+    } else {
+      lines.push("Verwende für diese App reinen Sprechtext ohne Pausen-Tags oder Regieanweisungen. Die Qualitätsprüfung vergleicht den Text mit der gesprochenen Aufnahme.");
+    }
+  }
+  lines.push("Setze jede Aufnahme auf eine eigene Zeile. Ein Zeilenumbruch startet eine neue Audiodatei. " + format,
+    "Beispielzeile\n" + (hasPrefix ? "" : "bad_handtuch | ") + example,
+    "Gib den fertigen Batch ohne Überschrift, Aufzählungszeichen, Nummerierung, Leerzeilen oder Markdown-Codeblock aus. Verwende im Sprechtext keinen senkrechten Strich.");
+  return lines.join("\n\n");
+}
+
+async function copyBatchPrompt() {
+  const prompt = buildBatchPrompt($("#newMode").value, $("#model").value, !!$("#prefix").value.trim());
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(prompt);
+      toast("KI-Prompt kopiert.", "ok");
+      return;
+    } catch {
+      // Some desktop webviews deny the Clipboard API even after a button click.
+    }
+  }
+  const dialog = $("#promptDialog");
+  const field = $("#promptToCopy");
+  field.value = prompt;
+  dialog.showModal();
+  field.focus();
+  field.select();
+  try {
+    if (document.execCommand("copy")) {
+      dialog.close();
+      toast("KI-Prompt kopiert.", "ok");
+    }
+  } catch {
+    // Keep the text selected for the system copy shortcut.
+  }
+}
+
 /* ---------- Audio → Transkript ---------- */
 
 async function transcribe() {
@@ -640,6 +695,7 @@ async function boot() {
     renderRows();
   });
   $("#btnAdd").onclick = addRows;
+  $("#btnCopyPrompt").onclick = copyBatchPrompt;
   $("#btnTranscribe").onclick = transcribe;
   $("#btnSheet").onclick = () => api("open_sheet");
   $("#btnReview").onclick = () => api("open_review");

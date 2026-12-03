@@ -123,6 +123,7 @@ Die Karte **Neue Texte** hängt neue Zeilen unten ans Sheet an — ohne das Shee
 - **Eigene ID** je Zeile: `meine_id | Mein Text` (dann braucht es keinen Präfix).
   Beides lässt sich mischen.
 - **Modus** gilt für alle Zeilen des Einfügevorgangs.
+- **KI-Prompt kopieren** übernimmt den gewählten Modus, das TTS-Modell und das passende Zeilenformat. Den Prompt zusammen mit Thema und gewünschter Anzahl in eine KI einfügen, anschließend deren Antwort ins Textfeld kopieren. Die Hinweise zu Pausen und Betonung orientieren sich an den [ElevenLabs-Empfehlungen](https://elevenlabs.io/docs/overview/capabilities/text-to-speech/best-practices).
 - Neue Zeilen bekommen **Status `todo`**, `filename` bleibt leer (den baut die
   Pipeline beim Generieren). Vor dem Schreiben zeigt ein Dialog, was genau angefügt wird.
 - Doppelte IDs werden **vor** dem Schreiben abgelehnt — die ID ist der stabile

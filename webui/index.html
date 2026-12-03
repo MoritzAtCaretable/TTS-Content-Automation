@@ -107,8 +107,13 @@
     <div class="row3">
       <!-- ═══════════ Neue Texte ═══════════ -->
       <div class="card">
-        <h2>Neue Texte</h2>
-        <div class="hint">Hängt neue Zeilen unten ans Sheet an — eine Zeile im Feld = ein Text</div>
+        <div class="batch-heading">
+          <div>
+            <h2>Neue Texte</h2>
+            <div class="hint">Eine Zeile im Eingabefeld ergibt eine Audioaufnahme.</div>
+          </div>
+          <button class="btn quiet" type="button" id="btnCopyPrompt">KI-Prompt kopieren</button>
+        </div>
 
         <div class="newgrid">
           <label class="stack" style="flex:1;min-width:0">
@@ -193,6 +198,12 @@
 
 <div id="toast"></div>
 <div id="modal"></div>
+<dialog id="promptDialog" class="sheet" aria-labelledby="promptTitle">
+  <h3 id="promptTitle">KI-Prompt kopieren</h3>
+  <p>Der Prompt ist markiert. Kopiere ihn mit Strg+C oder auf dem Mac mit ⌘C.</p>
+  <textarea id="promptToCopy" aria-label="KI-Prompt" rows="9" readonly></textarea>
+  <form method="dialog" class="acts"><button class="btn quiet">Schließen</button></form>
+</dialog>
 <dialog id="projectDialog" aria-labelledby="projectDialogTitle">
   <form id="projectForm">
     <h3 id="projectDialogTitle">Projekt erstellen</h3>
