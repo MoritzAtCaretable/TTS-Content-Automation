@@ -52,8 +52,9 @@ from tts_quality import (
     NATURALNESS_SCHEMA, NATURALNESS_SYSTEM_PROMPT, GEMINI_PROMPT_VERSION,
     SCORE_BY_SEVERITY, naturalness_prompt, parse_naturalness,
 )
+from tts_run_options import EXPORT_FORMATS, RunOptions
 from tts_identity import resolve_record, parse_sheet_values
-from tts_audio import AudioProcessingError, trim_aligned_word, export_audio, safe_filename, silence_threshold
+from tts_audio import AudioProcessingError, trim_aligned_word, export_audio, load_audio, safe_filename, silence_threshold
 from tts_voices import DEFAULT_VOICE_NAME
 
 # .env laden (falls python-dotenv installiert ist). Ohne .env greift os.getenv auf
@@ -130,8 +131,7 @@ WORD_MAX_MS = 4000            # Länger → vermutlich Einleitungs-Rest noch ent
 WORD_MIN_DBFS = -35           # Leiser (Durchschnittspegel) → vermutlich fast leer/zu leise
 
 # Postprocessing (nach bestandener Generierung, vor QC)
-POSTPROCESS = True            # Stille trimmen + Fades + Loudness-Normalisierung
-EXPORT_FORMAT = "opus"        # "opus" (Projekt-Zielformat) oder "mp3"
+RUN_OPTIONS = RunOptions.parse(json.loads(os.environ.get("TTS_RUN_OPTIONS", "{}")))
 OPUS_BITRATE = "64k"
 TARGET_SAMPLE_RATE = 48000    # Opus-Standard
 LOUDNORM_I = -16              # Ziel-Lautheit in LUFS (EBU R128; -16 üblich für Apps/Mobile)
@@ -158,7 +158,6 @@ WHISPER_LANGUAGE = "de"
 # Gemini (naturalness check) — Key kommt aus der .env
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
-ENABLE_GEMINI_CHECK = True
 GEMINI_MIN_SCORE = 7
 # Schweregrad → interne Note. Der Code benotet anhand des Schweregrads, nicht das Modell.
 # Mit GEMINI_MIN_SCORE = 7 (Default): none & minor bestehen, major fällt durch.
@@ -251,13 +250,13 @@ def short_slug(text: str, max_words: int = 4, max_len: int = 40) -> str:
 AUDIO_EXTS = (".mp3", ".opus", ".ogg", ".wav", ".m4a")
 
 
-def build_filename(row: dict) -> str:
+def build_filename(row: dict, export_format=None) -> str:
     """
     Dateiname: explizit aus Spalte 'filename', sonst
     <row_number>_<content_id>_<short_slug>.<EXPORT_FORMAT>
     Die Endung wird immer an das Exportformat angepasst.
     """
-    ext = f".{EXPORT_FORMAT}"
+    ext = "." + (export_format or RUN_OPTIONS.export_format)
     explicit = row.get("filename", "").strip()
     if explicit:
         base = explicit
@@ -270,6 +269,12 @@ def build_filename(row: dict) -> str:
     content_id = re.sub(r"[^\w\-]", "", row.get("id", "").strip()) or "item"
     slug = short_slug(row.get("text", ""))
     return safe_filename(f"{num}_{content_id}_{slug}{ext}")
+
+
+def sheet_filename(row, default_format=None):
+    """Resolve the current sheet filename without changing another row's format."""
+    suffix = Path(row.get("filename") or "").suffix.lower()[1:]
+    return build_filename(row, suffix if suffix in EXPORT_FORMATS else default_format)
 
 
 # ─────────────────────────────────────────────
@@ -554,13 +559,13 @@ def single_word_sanity_check(audio_path: str):
     Plausibilitäts-Checks nach dem Trimmen im Einzelwort-Modus.
     Returns (ok: bool, reason: str).
     """
-    audio = AudioSegment.from_file(audio_path)
+    audio = load_audio(audio_path)
     dur = len(audio)
 
     if dur < WORD_MIN_MS:
-        return False, f"Wort zu kurz nach Trimmen ({dur}ms < {WORD_MIN_MS}ms) — vermutlich abgeschnitten"
+        return False, f"Wort zu kurz ({dur}ms < {WORD_MIN_MS}ms) — vermutlich abgeschnitten"
     if dur > WORD_MAX_MS:
-        return False, f"Audio zu lang nach Trimmen ({dur}ms > {WORD_MAX_MS}ms) — vermutlich Einleitungs-Rest enthalten"
+        return False, f"Einzelwortaufnahme zu lang ({dur}ms > {WORD_MAX_MS}ms)"
     if audio.dBFS == float("-inf") or audio.dBFS < WORD_MIN_DBFS:
         level = "stumm" if audio.dBFS == float("-inf") else f"{audio.dBFS:.1f} dBFS"
         return False, f"Pegel zu niedrig ({level} < {WORD_MIN_DBFS} dBFS)"
@@ -571,7 +576,7 @@ def single_word_sanity_check(audio_path: str):
     for idx in range(1, len(nonsilent)):
         gap = nonsilent[idx][0] - nonsilent[idx - 1][1]
         if gap >= TRIM_BREAK_MIN_MS:
-            return False, f"Lange Lücke ({gap}ms) im getrimmten Audio — Trim vermutlich danebengegangen"
+            return False, f"Lange Lücke ({gap}ms) in der Einzelwortaufnahme"
 
     return True, "ok"
 
@@ -581,9 +586,9 @@ def postprocess_audio(input_path: str, output_path: str):
     if not FFMPEG_BIN or not FFPROBE_BIN:
         raise AudioProcessingError("ffmpeg und ffprobe werden für jeden Export benötigt")
     return export_audio(input_path, output_path, ffmpeg=FFMPEG_BIN, ffprobe=FFPROBE_BIN,
-                        export_format=EXPORT_FORMAT, sample_rate=TARGET_SAMPLE_RATE,
+                        export_format=RUN_OPTIONS.export_format, sample_rate=TARGET_SAMPLE_RATE,
                         bitrate=OPUS_BITRATE, target_i=LOUDNORM_I, target_tp=LOUDNORM_TP,
-                        process=POSTPROCESS, keep_start_ms=EDGE_KEEP_START_MS,
+                        trim_edges=RUN_OPTIONS.trim, normalize=RUN_OPTIONS.loudnorm, keep_start_ms=EDGE_KEEP_START_MS,
                         keep_end_ms=EDGE_KEEP_END_MS, min_edge_silence_ms=EDGE_MIN_SILENCE_MS,
                         max_edge_trim_ms=EDGE_TRIM_MAX_MS, fade_in_ms=FADE_IN_MS, fade_out_ms=FADE_OUT_MS)
 
@@ -594,7 +599,7 @@ def transcribe_audio(audio_path: str, model) -> str:
 
 
 def check_silences(audio_path: str) -> int:
-    audio = AudioSegment.from_file(audio_path)
+    audio = load_audio(audio_path)
     silences = detect_silence(audio, min_silence_len=500, silence_thresh=SILENCE_THRESHOLD_DB)
     middle_silences = [
         end - start for start, end in silences
@@ -691,43 +696,49 @@ def check_naturalness_with_retry(audio_path, original_text, gemini_client, singl
 
 
 def quality_check(audio_path, original_text, whisper_model, gemini_client=None,
-                  skip_silence=False, single_word_mode=False):
+                  skip_silence=False, single_word_mode=False, options=None):
     """Return explicit per-check states; unknown mandatory results never pass."""
     checks = {name: CheckResult("skipped", "Wegen vorheriger Prüfung nicht ausgeführt")
               for name in ("duration", "transcription", "text", "silence", "gemini")}
-    if skip_silence:
-        checks["silence"] = CheckResult("skipped", "Einzelwort: separater Sanity-Check", required=False)
-    if not ENABLE_GEMINI_CHECK:
-        checks["gemini"] = CheckResult("skipped", "In der Konfiguration deaktiviert", required=False)
+    options = options or RUN_OPTIONS
+    enabled = {"duration": options.duration, "transcription": options.text, "text": options.text,
+               "silence": options.silence, "gemini": options.gemini}
+    for name, active in enabled.items():
+        if not active:
+            checks[name] = CheckResult("skipped", "Für diesen Lauf deaktiviert", required=False)
+    if skip_silence and options.silence:
+        checks["silence"] = CheckResult("skipped", "Pausenprüfung für zusammenhängende Texte", required=False)
     qc = QualityResult(checks)
-    try:
-        duration_ms = len(AudioSegment.from_file(audio_path))
-        expected_ms = (len(original_text) / EXPECTED_CHARS_PER_SEC) * 1000
-        if duration_ms <= 0:
-            checks["duration"] = CheckResult("failed", "Leeres Audio")
+    if options.duration:
+        try:
+            duration_ms = len(load_audio(audio_path))
+            expected_ms = (len(original_text) / EXPECTED_CHARS_PER_SEC) * 1000
+            if duration_ms <= 0:
+                checks["duration"] = CheckResult("failed", "Leeres Audio")
+                return qc
+            if not single_word_mode and expected_ms > 800 and duration_ms < expected_ms * MIN_DURATION_RATIO:
+                checks["duration"] = CheckResult("failed", f"Audio vermutlich abgebrochen ({duration_ms/1000:.1f}s, erwartet ~{expected_ms/1000:.1f}s)")
+                return qc
+            checks["duration"] = CheckResult("passed", "Dauer plausibel", details={"duration_ms": duration_ms})
+        except Exception as e:
+            checks["duration"] = CheckResult("error", f"Audio/Dauer nicht prüfbar: {e}")
             return qc
-        if not single_word_mode and expected_ms > 800 and duration_ms < expected_ms * MIN_DURATION_RATIO:
-            checks["duration"] = CheckResult("failed", f"Audio vermutlich abgebrochen ({duration_ms/1000:.1f}s, erwartet ~{expected_ms/1000:.1f}s)")
+
+    if options.text:
+        try:
+            qc.transcript = transcribe_audio(audio_path, whisper_model).strip()
+            checks["transcription"] = CheckResult("passed", "Transkription abgeschlossen")
+        except Exception as e:
+            checks["transcription"] = CheckResult("error", f"Transkription fehlgeschlagen: {e}")
             return qc
-        checks["duration"] = CheckResult("passed", "Dauer plausibel", details={"duration_ms": duration_ms})
-    except Exception as e:
-        checks["duration"] = CheckResult("error", f"Audio/Dauer nicht prüfbar: {e}")
-        return qc
+        comparison = compare_text(original_text, qc.transcript)
+        qc.wer = comparison["wer"]
+        checks["text"] = CheckResult("passed" if comparison["passed"] else "failed",
+                                      comparison["reason"], details=comparison)
+        if not comparison["passed"]:
+            return qc
 
-    try:
-        qc.transcript = transcribe_audio(audio_path, whisper_model).strip()
-        checks["transcription"] = CheckResult("passed", "Transkription abgeschlossen")
-    except Exception as e:
-        checks["transcription"] = CheckResult("error", f"Transkription fehlgeschlagen: {e}")
-        return qc
-    comparison = compare_text(original_text, qc.transcript)
-    qc.wer = comparison["wer"]
-    checks["text"] = CheckResult("passed" if comparison["passed"] else "failed",
-                                  comparison["reason"], details=comparison)
-    if not comparison["passed"]:
-        return qc
-
-    if not skip_silence:
+    if options.silence and not skip_silence:
         try:
             qc.silence_ms = check_silences(audio_path)
             checks["silence"] = CheckResult(
@@ -738,7 +749,7 @@ def quality_check(audio_path, original_text, whisper_model, gemini_client=None,
         if checks["silence"].state != "passed":
             return qc
 
-    if ENABLE_GEMINI_CHECK:
+    if options.gemini:
         if gemini_client is None:
             checks["gemini"] = CheckResult("error", "Gemini-Prüfer nicht verfügbar")
         else:
@@ -771,6 +782,7 @@ def process_row(row, ws, header_map, whisper_model, gemini_client, counts):
                    "generated_at": now, "qc_state": "error", "qc_details": ""})
         counts["failed"] += 1
         return
+    row.setdefault("_source_filename", row.get("filename", ""))
     final_path = os.path.join(OUTPUT_DIR, filename)
     single_word_mode = row.get("mode", "").strip().lower() in ("einzelwort", "word")
     sources = Path(OUTPUT_DIR) / ".sources"
@@ -787,26 +799,33 @@ def process_row(row, ws, header_map, whisper_model, gemini_client, counts):
         stage = "generation"
         try:
             raw_path = text_to_speech(text, str(workdir / f"attempt-{attempt}_raw"),
-                                      seed=seed, single_word_mode=single_word_mode)
+                                      seed=seed, single_word_mode=single_word_mode and RUN_OPTIONS.trim)
             if not raw_path:
                 raise AudioProcessingError("ElevenLabs-Generierung fehlgeschlagen")
             work_path = raw_path
             stages[stage] = CheckResult("passed", "Rohaufnahme gespeichert")
-            if single_word_mode:
+            if single_word_mode and RUN_OPTIONS.trim:
                 stage = "cut"
                 trimmed = str(workdir / f"attempt-{attempt}_trimmed.wav")
                 cut_details = trim_to_word(raw_path, trimmed)
                 if not isinstance(cut_details, dict):
                     raise AudioProcessingError("Schnitt lieferte keinen bestätigten Befund")
                 work_path = trimmed
-                ok, reason = single_word_sanity_check(work_path)
-                if not ok:
-                    raise AudioProcessingError(reason)
                 stages[stage] = CheckResult("passed", "Zielwort anhand Zeitstempeln isoliert", details=cut_details)
             else:
-                stages["cut"] = CheckResult("skipped", "Kein Einzelwort-Schnitt erforderlich", required=False)
+                reason = "Zuschnitt deaktiviert" if not RUN_OPTIONS.trim else "Kein Einzelwort-Schnitt erforderlich"
+                stages["cut"] = CheckResult("skipped", reason, required=False)
+            if single_word_mode:
+                stage = "word_check"
+                if RUN_OPTIONS.word_check:
+                    ok, reason = single_word_sanity_check(work_path)
+                    if not ok:
+                        raise AudioProcessingError(reason)
+                    stages[stage] = CheckResult("passed", "Einzelwortdauer, Pegel und Trennung plausibel")
+                else:
+                    stages[stage] = CheckResult("skipped", "Für diesen Lauf deaktiviert", required=False)
             stage = "export"
-            processed = str(workdir / f"attempt-{attempt}_final.{EXPORT_FORMAT}")
+            processed = str(workdir / f"attempt-{attempt}_final.{RUN_OPTIONS.export_format}")
             export_details = postprocess_audio(work_path, processed)
             if not isinstance(export_details, dict):
                 raise AudioProcessingError("Export wurde nicht erfolgreich validiert")
@@ -830,9 +849,9 @@ def process_row(row, ws, header_map, whisper_model, gemini_client, counts):
                 if ws is not None:
                     _, current_records = parse_sheet_values(ws.get_all_values())
                     current = resolve_record(current_records, row)
-                    if any(r["_row"] != current["_row"] and r.get("text") and build_filename(r).casefold() == filename.casefold() for r in current_records):
+                    if any(r["_row"] != current["_row"] and r.get("text") and sheet_filename(r).casefold() == filename.casefold() for r in current_records):
                         raise ValueError("Dateiname wurde inzwischen einem anderen Inhalt zugewiesen")
-                    if current.get("filename") and build_filename(current) != filename:
+                    if current.get("filename", "") != row["_source_filename"]:
                         raise ValueError("Dateiname wurde während der Generierung geändert")
                 if os.path.isfile(final_path):
                     shutil.copyfile(final_path, workdir / ("previous" + Path(final_path).suffix))
@@ -865,8 +884,11 @@ def process_row(row, ws, header_map, whisper_model, gemini_client, counts):
     (workdir / "attempts.json").write_text(json.dumps(history, ensure_ascii=False, indent=2), encoding="utf-8")
     status = "passed" if qc.passed else "review needed"
     audio_path = entry["audio"] if entry["audio"] and os.path.isfile(entry["audio"]) else ""
-    updates = {"status": status, "filename": filename, "reason": "" if qc.passed else qc.reason,
-               "generated_at": now, "qc_state": "passed" if qc.passed else ("error" if qc.has_error else "failed"),
+    unchecked = qc.passed and qc.content_skipped
+    success_reason = "Ohne inhaltliche Qualitätsprüfung exportiert" if unchecked else ""
+    qc_state = "passed" if qc.passed else ("error" if qc.has_error else "failed")
+    updates = {"status": status, "filename": filename, "reason": success_reason if qc.passed else qc.reason,
+               "generated_at": now, "qc_state": "skipped" if unchecked else qc_state,
                "qc_details": json.dumps(qc.to_dict(), ensure_ascii=False)}
     row.update({**updates, "_transcript": qc.transcript, "_wer": qc.wer,
                 "_gemini": qc.gemini_score, "_qc": qc.to_dict(), "_audio_path": audio_path,
@@ -912,7 +934,7 @@ def _review_qc_html(qc):
         return '<div class="cmeta">Älterer Eintrag: keine detaillierten QC-Befunde gespeichert.</div>'
     labels = {"passed": "bestanden", "failed": "auffällig", "error": "Prüffehler",
               "skipped": "nicht ausgeführt"}
-    names = {"generation": "Generierung", "cut": "Schnitt", "export": "Export", "content": "Inhalt", "publish": "Speichern", "qc": "Qualitätsprüfung", "duration": "Audiodauer", "transcription": "Transkription", "text": "Textvergleich",
+    names = {"word_check": "Einzelwortprüfung", "generation": "Generierung", "cut": "Schnitt", "export": "Export", "content": "Inhalt", "publish": "Speichern", "qc": "Qualitätsprüfung", "duration": "Audiodauer", "transcription": "Transkription", "text": "Textvergleich",
              "silence": "Pausen", "gemini": "Natürlichkeit"}
     parts = []
     for name, check in qc.get("checks", {}).items():
@@ -960,7 +982,7 @@ def _save_review_entry(entry: dict, key=None, data_file=None):
     previous = data.get(key)
     if previous and "history" not in entry:
         entry["history"] = list(previous.get("history", []))
-        fields = ("abspath", "raw_abspath", "status", "reason", "qc", "decision", "generated_at", "sources_dir", "voice_id", "voice_name")
+        fields = ("abspath", "raw_abspath", "status", "reason", "qc", "decision", "generated_at", "sources_dir", "voice_id", "voice_name", "run_options")
         if any(previous.get(k) != entry.get(k) for k in fields):
             entry["history"].append({k: previous.get(k) for k in fields})
     data[key] = entry
@@ -990,6 +1012,8 @@ def _record_review(row: dict):
         "filename": filename,
         "abspath": abspath,   # voller Pfad → HTML-Player funktioniert auch bei externem Zielordner
         "audio_path_recorded": "_audio_path" in row,
+        "run_options": RUN_OPTIONS.to_dict(),
+        "source_filename": row.get("_source_filename", ""),
         "sources_dir": row.get("_sources_dir", ""),
         "raw_abspath": os.path.abspath(row["_raw_audio_path"]) if row.get("_raw_audio_path") else "",
         "target_path": row.get("_target_path", ""),
@@ -1306,8 +1330,8 @@ def main(only_rows=None):
     if not ELEVENLABS_API_KEY:
         print("❌ ELEVENLABS_API_KEY fehlt. Trage ihn in die .env ein (siehe .env.example).")
         raise SystemExit(1)
-    if ENABLE_GEMINI_CHECK and not GEMINI_API_KEY:
-        print("❌ GEMINI_API_KEY fehlt. Trage ihn in die .env ein oder setze ENABLE_GEMINI_CHECK = False.")
+    if RUN_OPTIONS.gemini and not GEMINI_API_KEY:
+        print("❌ GEMINI_API_KEY fehlt. Trage ihn in die .env ein oder deaktiviere die Natürlichkeitsprüfung für diesen Lauf.")
         raise SystemExit(1)
     if FFMPEG_BIN is None or FFPROBE_BIN is None:
         print("❌ ffmpeg/ffprobe nicht gefunden — werden für Export und Prüfung benötigt.")
@@ -1316,6 +1340,7 @@ def main(only_rows=None):
         print("    der Launcher ergänzt dann die Homebrew-Pfade im PATH.)")
         raise SystemExit(1)
 
+    print("Laufeinstellungen:", json.dumps(RUN_OPTIONS.to_dict(), ensure_ascii=False))
     print("📄 Öffne Google Sheet...")
     ws, header_map, records = open_sheet()
     if WORKSHEET_ID is not None:
@@ -1339,7 +1364,8 @@ def main(only_rows=None):
         for expected in selection:
             record = dict(resolve_record(records, expected))
             if expected.get("filename"):
-                if record.get("filename") and build_filename(record) != expected["filename"]:
+                record["_source_filename"] = record.get("filename", "")
+                if record.get("filename") and sheet_filename(record) != expected["filename"]:
                     raise ValueError("Dateiname wurde geändert. Bitte Sheet neu laden.")
                 record["filename"] = safe_filename(expected["filename"])
             to_process.append(record)
@@ -1370,7 +1396,7 @@ def main(only_rows=None):
         record = selected_by_row.get(original_record["_row"], original_record)
         if not record.get("text", "").strip():
             continue
-        name = build_filename(record)
+        name = build_filename(record) if record["_row"] in selected_by_row else sheet_filename(record)
         key = name.casefold()
         if key in seen:
             raise ValueError(f"Dateiname mehrfach vergeben: {name} (Zeilen {seen[key]} und {record['_row']})")
@@ -1380,12 +1406,14 @@ def main(only_rows=None):
         resolve_record(records, row)
     _load_review_data()  # Refuse to overwrite an unreadable journal before paid requests.
 
-    print(f"🧠 Loading Whisper model '{WHISPER_MODEL}'... (first run downloads it)")
-    whisper_model = whisper.load_model(WHISPER_MODEL)
-    print("   Model loaded.")
+    whisper_model = None
+    if RUN_OPTIONS.text:
+        print(f"🧠 Loading Whisper model '{WHISPER_MODEL}'... (first run downloads it)")
+        whisper_model = whisper.load_model(WHISPER_MODEL)
+        print("   Model loaded.")
 
     gemini_client = None
-    if ENABLE_GEMINI_CHECK:
+    if RUN_OPTIONS.gemini:
         print(f"✨ Initializing Gemini client ({GEMINI_MODEL})...")
         gemini_client = genai.Client(api_key=GEMINI_API_KEY,
                                      http_options=types.HttpOptions(timeout=60000))

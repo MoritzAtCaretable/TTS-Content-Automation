@@ -12,6 +12,7 @@ import tempfile
 from pydub import AudioSegment
 from pydub.silence import detect_leading_silence
 from tts_quality import normalize_for_compare
+from tts_run_options import EXPORT_FORMATS
 
 
 class AudioProcessingError(RuntimeError):
@@ -119,7 +120,7 @@ def validate_export(path, *, ffmpeg, ffprobe, export_format, sample_rate,
                     expected_duration_ms, target_i=-16, target_tp=-1.5,
                     loudness_tolerance=2.0, check_loudness=True):
     """Probe container/codec, decode the WHOLE file, then measure decoded peaks."""
-    if export_format not in {"opus", "mp3"} or Path(path).suffix.lower() != "." + export_format:
+    if export_format not in EXPORT_FORMATS or Path(path).suffix.lower() != "." + export_format:
         raise AudioProcessingError("Dateiendung und Exportformat stimmen nicht überein")
     if not Path(path).is_file() or Path(path).stat().st_size == 0:
         raise AudioProcessingError("Exportdatei fehlt oder ist leer")
@@ -130,9 +131,10 @@ def validate_export(path, *, ffmpeg, ffprobe, export_format, sample_rate,
         data = json.loads(probe.stdout)
         streams = data["streams"]
         stream = streams[0]
-        expected_container = "ogg" if export_format == "opus" else "mp3"
+        expected_container = "ogg" if export_format == "opus" else export_format
+        expected_codec = "pcm_s16le" if export_format == "wav" else export_format
         if (len(streams) != 1 or stream["codec_type"] != "audio"
-                or stream["codec_name"] != export_format or int(stream["channels"]) != 1
+                or stream["codec_name"] != expected_codec or int(stream["channels"]) != 1
                 or int(stream["sample_rate"]) != sample_rate
                 or expected_container not in data["format"]["format_name"].split(",")):
             raise AudioProcessingError("Codec, Container, Kanalzahl oder Samplerate entsprechen nicht dem Exportprofil")
@@ -163,20 +165,22 @@ def export_audio(input_path, output_path, *, ffmpeg, ffprobe, export_format="opu
                  sample_rate=48000, bitrate="64k", target_i=-16, target_tp=-1.5,
                  process=True, keep_start_ms=100, keep_end_ms=250,
                  min_edge_silence_ms=300, max_edge_trim_ms=2500,
-                 fade_in_ms=20, fade_out_ms=60):
+                 fade_in_ms=20, fade_out_ms=60, trim_edges=None, normalize=None):
     """Prepare PCM, normalize in two passes, verify encoded output, atomic replace.
 
     No fallback without normalization. On failure an existing destination survives.
     process=False still encodes and validates the actual target format.
     """
-    if export_format not in {"opus", "mp3"} or Path(output_path).suffix != "." + export_format:
+    trim_edges = process if trim_edges is None else trim_edges
+    normalize = process if normalize is None else normalize
+    if export_format not in EXPORT_FORMATS or Path(output_path).suffix != "." + export_format:
         raise AudioProcessingError("Nicht unterstütztes oder widersprüchliches Exportformat")
     audio = load_audio(input_path).set_channels(1)
     if not len(audio) or not math.isfinite(audio.dBFS):
         raise AudioProcessingError("Leeres/stummes Audio wird nicht exportiert")
     original_ms = len(audio)
     cut_start = cut_end = 0
-    if process:
+    if trim_edges:
         threshold = silence_threshold(audio)
         leading = detect_leading_silence(audio, threshold, chunk_size=10)
         trailing = detect_leading_silence(audio.reverse(), threshold, chunk_size=10)
@@ -196,23 +200,26 @@ def export_audio(input_path, output_path, *, ffmpeg, ffprobe, export_format="opu
         candidate = Path(folder) / ("encoded." + export_format)
         audio.export(wav, format="wav").close()
         filters, measured = [], None
-        if process:
+        if normalize:
             measured = measure_loudness(wav, ffmpeg)
             # Codec headroom; final true peak is checked after lossy encoding.
             filters = ["-af", f"loudnorm=I={target_i}:TP={target_tp - .8}:LRA=11:"
                        f"measured_I={measured['input_i']}:measured_TP={measured['input_tp']}:"
                        f"measured_LRA={measured['input_lra']}:measured_thresh={measured['input_thresh']}:linear=true"]
-        codec = ["-c:a", "libopus", "-b:a", bitrate, "-vbr", "on"] if export_format == "opus" else ["-c:a", "libmp3lame", "-b:a", "128k"]
+        codec = {"opus": ["-c:a", "libopus", "-b:a", bitrate, "-vbr", "on"],
+                 "mp3": ["-c:a", "libmp3lame", "-b:a", "128k"],
+                 "wav": ["-c:a", "pcm_s16le"]}[export_format]
         _run([ffmpeg, "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
               "-i", str(wav), "-map", "0:a:0", "-map_metadata", "-1", *filters,
               "-ar", str(sample_rate), "-ac", "1", *codec, str(candidate)])
         verified = validate_export(candidate, ffmpeg=ffmpeg, ffprobe=ffprobe,
                                    export_format=export_format, sample_rate=sample_rate,
                                    expected_duration_ms=len(audio), target_i=target_i,
-                                   target_tp=target_tp, check_loudness=process)
+                                   target_tp=target_tp, check_loudness=normalize)
         os.replace(candidate, output)
     return {**verified, "input_duration_ms": original_ms, "cut_start_ms": cut_start,
-            "cut_end_ms": cut_end, "normalization": "two_pass" if process else "disabled",
+            "cut_end_ms": cut_end, "trim_edges": trim_edges,
+            "normalization": "two_pass" if normalize else "disabled",
             "input_loudness": measured}
 
 

@@ -57,6 +57,7 @@ function render() {
     <div class="card-head"><div class="identity">${esc(entry.id)}</div><span class="badge ${entry.status === 'passed' ? 'passed' : entry.status === 'regenerate' ? 'regenerate' : ''}">${statusLabel(entry.status)}</span></div>
     <div class="text">${esc(entry.text)}</div>
     <div class="meta" title="${esc(entry.filename)}">${esc(entry.filename)}</div>
+    ${entry.qc?.content_skipped ? '<div class="muted">Ohne automatische Inhaltsprüfung</div>' : ''}
     <div class="muted">Stimme: ${esc(entry.voice_name || entry.voice_id || 'Stimme unbekannt')}</div>
     <div class="card-bottom">${player(entry)}${syncWarning(entry)}<div class="card-actions">${statusSelect(entry)}<button data-open aria-label="${esc(entry.id)} vergrößert bearbeiten">Bearbeiten ↗</button></div></div>
   </article>`).join('') || '<div class="empty">Keine passenden Audios vorhanden.</div>';

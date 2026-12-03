@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from tts_voices import VoiceStore, fetch_voice, validate_voice_id
+from tts_run_options import RunOptions
 from tts_projects import ProjectStore, create_project_sheet, import_legacy_reviews
 
 PROJECT_DIR = Path(__file__).resolve().parent
@@ -441,11 +442,12 @@ class Api:
             raise
         return {"job_id": job_id}
 
-    def run_generation(self, selection=None, folder=None, model=None, voice_id=None, project=None):
+    def run_generation(self, selection=None, folder=None, model=None, voice_id=None, project=None, run_options=None):
         project = copy.deepcopy(project) if project is not None else self._require_project()
         voice = self.voices.get(voice_id or self._project_voice)
         env = os.environ.copy()
         env.update(PYTHONUNBUFFERED="1", ELEVENLABS_MODEL=model or self.model,
+                   TTS_RUN_OPTIONS=json.dumps(RunOptions.parse(run_options).to_dict()),
                    OUTPUT_DIR=folder or project["folder"],
                    ELEVENLABS_VOICE_ID=voice["id"], TTS_VOICE_NAME=voice["name"],
                    SHEET_NAME=project["name"], TTS_WORKSHEET_ID=project["id"],
@@ -558,8 +560,9 @@ class Api:
 
     @_guard
     @_idle
-    def start(self, rows: list, all_open: bool = False, project_id=None) -> dict:
+    def start(self, rows: list, all_open: bool = False, project_id=None, run_options=None) -> dict:
         project = self._require_project(project_id)
+        settings = RunOptions.parse(run_options).to_dict()
         wanted = {int(n) for n in (rows or [])}
         if not wanted and not all_open:
             raise ValueError("Es ist keine Zeile ausgewählt.")
@@ -574,7 +577,7 @@ class Api:
             selection = [{k: resolve_record(self.rows, r).get(k, "") for k in ("id", "text", "mode")} for r in selected]
         self.progress = {"done": 0, "total": len(wanted)}
         folder, model, voice_id = self.folder, self.model, self.voices.get(self._project_voice)["id"]
-        result = self.launch_job(lambda: self.run_generation(selection, folder, model, voice_id, project), "Generierung läuft")
+        result = self.launch_job(lambda: self.run_generation(selection, folder, model, voice_id, project, settings), "Generierung läuft")
         return {**result, "total": len(wanted)}
 
     def shutdown(self):

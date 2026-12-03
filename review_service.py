@@ -17,6 +17,7 @@ import threading
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from tts_audio import AudioProcessingError, export_audio, load_audio, safe_filename, validate_export
+from tts_run_options import RunOptions
 from tts_identity import resolve_record, canonical_mode
 from tts_quality import CheckResult, QualityResult
 
@@ -109,10 +110,15 @@ class ReviewService:
             raise ValueError("Dieser Eintrag gehört zu einem anderen Sheet.")
         ws, headers, rows = self.p.open_sheet(worksheet_id=gid) if self.project else self.p.open_sheet()
         row = resolve_record(rows, entry)
-        if row.get("filename") and self.p.build_filename(row) != self.target(entry).name:
+        target = self.target(entry)
+        fmt = target.suffix[1:]
+        name = row.get("filename", "")
+        # A previous export in another format must not write back over the latest one.
+        awaiting_write = entry.get("sync_error") and name == entry.get("source_filename")
+        if name and not awaiting_write and self.p.sheet_filename(row, fmt) != target.name:
             raise ValueError("Dateiname wurde im Sheet geändert. Bitte dort neu laden und generieren.")
-        target_name = self.target(entry).name.casefold()
-        if any(r["_row"] != row["_row"] and r.get("text") and self.p.build_filename(r).casefold() == target_name for r in rows):
+        target_name = target.name.casefold()
+        if any(r["_row"] != row["_row"] and r.get("text") and self.p.sheet_filename(r, fmt).casefold() == target_name for r in rows):
             raise ValueError("Der Dateiname wird von einem anderen Inhalt verwendet.")
         return ws, headers, row
 
@@ -134,8 +140,13 @@ class ReviewService:
                      worksheet_id=int(self.project["id"]) if self.project else self.p.WORKSHEET_ID)
         updates = {"status": status, "filename": entry["filename"], "reason": reason,
                    "generated_at": entry["generated_at"],
-                   "qc_state": "manual_passed" if status == "passed" and entry.get("decision", {}).get("type") == "manual" else status,
+                   "qc_state": status,
                    "qc_details": json.dumps({"automatic": entry.get("qc"), "decision": entry.get("decision")}, ensure_ascii=False)}
+        if status == "passed":
+            if entry.get("decision", {}).get("type") == "manual":
+                updates["qc_state"] = "manual_passed"
+            elif (entry.get("qc") or {}).get("content_skipped"):
+                updates["qc_state"] = "skipped"
         entry["sync_updates"] = updates
         entry["sync_error"] = "Synchronisierung ausstehend"
         self.save_entry(entry, key)
@@ -150,11 +161,15 @@ class ReviewService:
         self.save_entry(entry, key)
         self.refresh_html()
 
+    def run_options(self, entry):
+        # Older recordings store the export format only in their target filename.
+        return RunOptions.parse({**(entry.get("run_options") or {}), "export_format": self.target(entry).suffix[1:]})
+
     def verify(self, source, entry):
         return validate_export(source, ffmpeg=self.p.FFMPEG_BIN, ffprobe=self.p.FFPROBE_BIN,
                                export_format=self.target(entry).suffix[1:], sample_rate=self.p.TARGET_SAMPLE_RATE,
                                expected_duration_ms=len(load_audio(source)), target_i=self.p.LOUDNORM_I,
-                               target_tp=self.p.LOUDNORM_TP, check_loudness=self.p.POSTPROCESS)
+                               target_tp=self.p.LOUDNORM_TP, check_loudness=self.run_options(entry).loudnorm)
 
     def publish(self, entry):
         source, target = self.audio_path(entry), self.target(entry)
@@ -197,6 +212,7 @@ class ReviewService:
             selection = [{k: entry.get(k, "") for k in ("id", "text", "mode", "filename")}]
             voice_id = entry.get("voice_id") or self.api.voices.data["legacy_voice_id"] or self.p.VOICE_ID
             options = {"project": self.project} if self.project else {}
+            options["run_options"] = self.run_options(entry).to_dict()
             return self.api.run_generation(selection, str(self.target(entry).parent), model, voice_id, **options)
         if action == "trim":
             source = self.audio_path(entry, options.get("source", "current"))
@@ -212,7 +228,7 @@ class ReviewService:
             details = export_audio(wav, candidate, ffmpeg=self.p.FFMPEG_BIN, ffprobe=self.p.FFPROBE_BIN,
                                    export_format=candidate.suffix[1:], sample_rate=self.p.TARGET_SAMPLE_RATE,
                                    bitrate=self.p.OPUS_BITRATE, target_i=self.p.LOUDNORM_I, target_tp=self.p.LOUDNORM_TP,
-                                   process=self.p.POSTPROCESS)
+                                   trim_edges=self.run_options(entry).trim, normalize=self.run_options(entry).loudnorm)
             qc = QualityResult({"cut": CheckResult("passed", "Manuell geschnitten", details={"start": start, "end": end}),
                                 "export": CheckResult("passed", "Export geprüft", details=details),
                                 "text": CheckResult("skipped", "Nach Schnitt erneut prüfen oder manuell freigeben"),
@@ -229,20 +245,24 @@ class ReviewService:
             source = self.audio_path(entry)
             try:
                 details = self.verify(source, entry)
-                if self.whisper_model is None:
+                settings = self.run_options(entry)
+                if settings.text and self.whisper_model is None:
                     self.api._log("🧠 Whisper für erneute Qualitätsprüfung laden…")
                     self.whisper_model = self.p.whisper.load_model(self.p.WHISPER_MODEL)
                 client = None
-                if self.p.ENABLE_GEMINI_CHECK:
+                if settings.gemini:
                     if not self.p.GEMINI_API_KEY:
                         raise ValueError("Gemini-API-Key fehlt")
                     client = self.p.genai.Client(api_key=self.p.GEMINI_API_KEY,
                                                 http_options=self.p.types.HttpOptions(timeout=60000))
                 self.p._gemini_disabled_for_run = False
                 try:
+                    word = canonical_mode(entry.get("mode")) == "word"
                     qc = self.p.quality_check(str(source), entry["text"], self.whisper_model, client,
-                                              single_word_mode=canonical_mode(entry.get("mode")) == "word",
-                                              skip_silence=canonical_mode(entry.get("mode")) == "word")
+                                              options=settings, single_word_mode=word, skip_silence=word)
+                    if word and settings.word_check:
+                        ok, reason = self.p.single_word_sanity_check(str(source))
+                        qc.checks["word_check"] = CheckResult("passed" if ok else "failed", reason)
                 finally:
                     if client is not None:
                         client.close()
@@ -253,7 +273,10 @@ class ReviewService:
                          decision={"type": "automatic"})
             if qc.passed:
                 self.publish(entry)
-            self.persist(key, entry, "passed" if qc.passed else "review needed", "" if qc.passed else qc.reason)
+            success_reason = "Ohne inhaltliche Qualitätsprüfung exportiert" if qc.content_skipped else ""
+            self.persist(key, entry, "passed" if qc.passed else "review needed", success_reason if qc.passed else qc.reason)
+            if qc.passed and qc.content_skipped:
+                return {"message": "Dateiformat geprüft. Die Inhaltsprüfungen sind für diese Aufnahme deaktiviert."}
             return {"message": "Prüfung abgeschlossen: " + ("bestanden" if qc.passed else "Review erforderlich")}
         if action == "status":
             status = options.get("status")

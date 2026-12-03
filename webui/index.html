@@ -72,6 +72,28 @@
       </div>
     </div>
 
+    <section class="card" aria-labelledby="run-options-title">
+      <h2 id="run-options-title">Laufeinstellungen</h2>
+      <div id="runOptions" class="run-options">
+        <div class="field" data-select-field>
+          <select id="exportFormat" aria-label="Dateiformat" data-caption="Dateiformat">
+            <option value="opus">Opus</option><option value="mp3">MP3</option><option value="wav">WAV (PCM)</option>
+          </select>
+        </div>
+        <fieldset><legend>Audiobearbeitung</legend>
+          <label><input type="checkbox" data-option="loudnorm" checked> Lautheit normalisieren</label>
+          <label title="Schneidet Randstille und isoliert Einzelwörter. Ohne Zuschnitt werden Einzelwörter direkt gesprochen."><input type="checkbox" data-option="trim" checked> Automatischer Zuschnitt</label>
+        </fieldset>
+        <fieldset><legend>Qualitätskontrollen</legend>
+          <label><input type="checkbox" data-option="text" checked> Texttreue (Whisper)</label>
+          <label><input type="checkbox" data-option="gemini" checked> Natürlichkeit (Gemini)</label>
+          <label><input type="checkbox" data-option="duration" checked> Audiodauer</label>
+          <label><input type="checkbox" data-option="silence" checked> Pausen im Text</label>
+          <label title="Prüft Dauer, Pegel und Lücken bei Einzelwörtern"><input type="checkbox" data-option="word_check" checked> Einzelwortprüfung</label>
+        </fieldset>
+      </div>
+    </section>
+
     <!-- ═══════════ Sheet-Zeilen ═══════════ -->
     <div class="card" style="padding-bottom:18px">
       <div style="display:flex;align-items:flex-start;gap:16px">

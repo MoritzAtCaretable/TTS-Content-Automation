@@ -346,7 +346,7 @@ async function loadRows(quiet, selectOpen = false) {
 function buildBatchPrompt(mode, model, hasPrefix) {
   const wordMode = mode === "Einzelwort";
   const guidance = wordMode
-    ? "Gib pro Aufnahme genau ein deutsches Wort in der gewünschten Wortform aus. Füge weder einen Artikel noch Satzzeichen hinzu. Die App ergänzt die Einleitung für den Schnitt selbst."
+    ? "Gib pro Aufnahme genau ein deutsches Wort in der gewünschten Wortform aus. Füge weder einen Artikel noch Satzzeichen hinzu. Bei aktiviertem Zuschnitt ergänzt die App die Einleitung selbst."
     : "Schreibe so, wie jemand sprechen würde. Ein klarer Gedanke und meist ein bis zwei kurze Sätze pro Aufnahme genügen. Setze Kommas für kurze Sprechpausen und Punkte für abgeschlossene Gedanken. Vermittle Gefühle durch die Wortwahl, etwa „Wie schön, dass du da bist!“.";
   const format = hasPrefix
     ? "Gib nur den Sprechtext aus. Die App vergibt die IDs aus dem eingestellten Präfix."
@@ -531,6 +531,17 @@ async function addRows() {
 }
 
 /* ---------- Lauf ---------- */
+function runOptions() {
+  const options = {export_format: $("#exportFormat").value};
+  for (const input of $$("#runOptions [data-option]")) options[input.dataset.option] = input.checked;
+  return options;
+}
+
+function lockRunOptions(locked) {
+  for (const input of $$("#runOptions input, #exportFormat")) input.disabled = locked;
+  StudioSelects.sync($("#runOptions"));
+}
+
 async function start() {
   if (S.running || S.loading || S.adding || S.voicePending || S.modelPending || S.projectPending || !S.state?.project_id || !S.state?.voice_id || !S.loaded) return;
   const rows = Array.from(S.sel).sort((a, b) => a - b);
@@ -539,8 +550,10 @@ async function start() {
     toast("Es ist keine Zeile ausgewählt. Hake an, was verarbeitet werden soll — oder nutze „Nur offene“.", "err");
     return;
   }
-  const r = await api("start", rows, allOpen, S.state.project_id);
-  if (!r) return;
+  const settings = runOptions();
+  lockRunOptions(true);
+  const r = await api("start", rows, allOpen, S.state.project_id, settings);
+  if (!r) { lockRunOptions(S.running); return; }
 
   const liste = rows.slice(0, 12).join(", ") + (rows.length > 12 ? " …" : "");
   addLog(`\n${"─".repeat(60)}\nProjekt: ${S.state.sheet_name}\nStarte mit Modell: ${$("#model").value}`);
@@ -558,6 +571,7 @@ async function stop() {
 
 function setRunning(on, total) {
   S.running = on;
+  lockRunOptions(on);
   $("#btnStart").disabled = on;
   $("#btnStop").disabled = !on;
   $("#btnStop").classList.toggle("on", on);

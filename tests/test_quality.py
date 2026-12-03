@@ -119,12 +119,12 @@ class GeminiValidationTests(unittest.TestCase):
 class PipelineQCTests(unittest.TestCase):
     def setUp(self):
         patches = [
-            patch.object(pipeline.AudioSegment, "from_file", return_value=range(5000)),
+            patch.object(pipeline, "load_audio", return_value=range(5000)),
             patch.object(pipeline, "transcribe_audio", return_value="Banane"),
             patch.object(pipeline, "check_silences", return_value=0),
             patch.object(pipeline, "check_naturalness_with_retry", return_value=CheckResult(
                 "passed", "Natürlich", details={"score": 9, **assessment(), "model": pipeline.GEMINI_MODEL})),
-            patch.object(pipeline, "ENABLE_GEMINI_CHECK", True),
+            patch.object(pipeline, "RUN_OPTIONS", pipeline.RunOptions()),
         ]
         self.audio, self.asr, self.silence, self.gemini, _ = [p.start() for p in patches]
         for p in patches: self.addCleanup(p.stop)
@@ -145,8 +145,22 @@ class PipelineQCTests(unittest.TestCase):
             self.assertTrue(self.qc().has_error)
         self.assertFalse(self.qc(client=None).passed)
 
+    def test_only_selected_content_checks_execute(self):
+        for enabled in (None, "gemini", "text", "silence", "duration"):
+            flags = {key: key == enabled for key in ("gemini", "text", "silence", "duration")}
+            for mock in (self.gemini, self.asr, self.silence, self.audio):
+                mock.reset_mock()
+            with self.subTest(enabled=enabled):
+                result = self.qc(options=pipeline.RunOptions(**flags))
+                self.assertTrue(result.passed)
+                self.assertEqual(result.content_skipped, enabled is None)
+                for key, mock in (("gemini", self.gemini), ("text", self.asr),
+                                  ("silence", self.silence), ("duration", self.audio)):
+                    self.assertEqual(mock.called, enabled == key)
+                    self.assertEqual(result.checks[key].required, enabled == key)
+
     def test_disabled_gemini_and_word_silence_are_visible_optional_checks(self):
-        with patch.object(pipeline, "ENABLE_GEMINI_CHECK", False):
+        with patch.object(pipeline, "RUN_OPTIONS", pipeline.RunOptions(gemini=False)):
             result = self.qc(client=None, skip_silence=True, single_word_mode=True)
         self.assertTrue(result.passed)
         self.assertEqual(result.checks["gemini"].state, "skipped")

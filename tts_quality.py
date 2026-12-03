@@ -48,6 +48,12 @@ class QualityResult:
         return any(c.state == "error" for c in self.checks.values())
 
     @property
+    def content_skipped(self):
+        names = ("word_check", "duration", "transcription", "text", "silence", "gemini")
+        content = [self.checks[name] for name in names if name in self.checks]
+        return bool(content) and all(c.state == "skipped" and not c.required for c in content)
+
+    @property
     def reason(self):
         issues = [f"{name}: {c.reason}" for name, c in self.checks.items()
                   if c.state in {"failed", "error"}]
@@ -59,7 +65,7 @@ class QualityResult:
         return "ok"
 
     def to_dict(self):
-        return {"version": QC_VERSION, "passed": self.passed,
+        return {"version": QC_VERSION, "passed": self.passed, "content_skipped": self.content_skipped,
                 "incomplete": self.incomplete, **asdict(self)}
 
 

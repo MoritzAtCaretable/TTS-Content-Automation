@@ -204,6 +204,16 @@ Abspieler, Text, Whisper-Transkript und den Kennzahlen (WER, Gemini, Modell) und
 lässt sich nach *Alle / Passed / Review needed* filtern. Die Einträge sammeln
 sich an, bis man in der App **Review zurücksetzen** drückt.
 
+### Laufeinstellungen
+
+Vor **Generierung starten** lassen sich Dateiformat, Audiobearbeitung und Qualitätskontrollen für die gesamte Auswahl festlegen. Standardmäßig sind Opus und alle Schalter aktiv. Weitere Formate sind MP3 und unkomprimiertes WAV (16-Bit-PCM). Alle drei werden in Mono mit 48 kHz exportiert.
+
+- **Automatischer Zuschnitt** steuert Randstille, Schutzpausen und Fades. Bei Einzelwörtern steuert er auch den Schnitt anhand der Zeitstempel. Ist er aus, wird das Wort direkt ohne Einleitung gesprochen.
+- **Lautheit normalisieren** steuert Loudnorm und die Prüfung seines Lautheitsziels unabhängig vom Zuschnitt.
+- **Qualitätskontrollen** lassen sich einzeln wählen. Whisper prüft die Texttreue, Gemini die Natürlichkeit. Weitere Schalter steuern die Audiodauer, die inneren Pausen bei normalen Texten und die Plausibilität von Einzelwörtern.
+
+Die Auswahl bleibt für weitere Läufe in der geöffneten App stehen. Die Prüfseite verwendet beim erneuten Prüfen und Generieren die Einstellungen der jeweiligen Aufnahme. Sind für die Aufnahme alle Inhaltsprüfungen ausgeschaltet, wird ein technisch gültiger Export im Zielordner abgelegt. Das Sheet vermerkt im Feld `qc_state` den Wert `skipped`, die Prüfseite zeigt „Ohne automatische Inhaltsprüfung“.
+
 ### Qualitätsprüfung
 
 Eine aktivierte Pflichtprüfung muss erfolgreich abgeschlossen sein, bevor ein Audio
@@ -255,7 +265,7 @@ bewerteter Hörbeispiele geprüft werden; die Modellumstellung allein garantiert
 
 ### Schnitt und sicherer Export
 
-Einzelwörter werden mit dem ElevenLabs-Endpunkt `with-timestamps` erzeugt. Die
+Bei aktiviertem Zuschnitt werden Einzelwörter mit dem ElevenLabs-Endpunkt `with-timestamps` erzeugt. Die
 Zeichen-Zeitstempel müssen Einleitung und Zieltext eindeutig abbilden. Geschnitten
 wird mit Sicherheitsabstand an ruhigen Signalgrenzen. Leise Auslaute können die
 Endgrenze nach außen verschieben. Fehlen passende Zeitstempel oder sichere Grenzen,
@@ -270,7 +280,7 @@ Der Export erzeugt zunächst eine temporäre Datei. Bei aktiviertem Postprocessi
 werden Randstille und Schutzpausen angepasst, Fades nur innerhalb dieser Pausen
 angewandt und die Lautheit in zwei Durchläufen normalisiert. Anschließend prüft
 ffprobe Codec, Container, Mono und Samplerate; FFmpeg dekodiert die gesamte Datei.
-Die fertige Datei muss das True-Peak-Limit und das Lautheitsziel innerhalb von
+Bei aktiver Normalisierung muss die fertige Datei das True-Peak-Limit und das Lautheitsziel innerhalb von
 ±2 LU einhalten. Nicht messbare Lautheit und Encoderfehler führen zu Review,
 statt still auf einen unnormalisierten Export auszuweichen. Auch bei deaktiviertem
 Postprocessing bleibt die Format- und Dekodierprüfung aktiv.

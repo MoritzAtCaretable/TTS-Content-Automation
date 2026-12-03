@@ -85,12 +85,12 @@ class ExportTests(unittest.TestCase):
         result = export_audio(self.raw, path, ffmpeg=FFMPEG, ffprobe=FFPROBE, export_format=ext, **kwargs)
         return path, result
 
-    def test_real_opus_and_mp3_exports_meet_profile(self):
-        for ext in ("opus", "mp3"):
+    def test_real_exports_meet_profile(self):
+        for ext, codec in (("opus", "opus"), ("mp3", "mp3"), ("wav", "pcm_s16le")):
             with self.subTest(ext=ext):
                 path, result = self.export(ext)
                 self.assertTrue(path.exists())
-                self.assertEqual(result["codec"], ext)
+                self.assertEqual(result["codec"], codec)
                 self.assertEqual(result["sample_rate"], 48000)
                 self.assertEqual(result["channels"], 1)
                 self.assertLessEqual(result["loudness"]["input_tp"], -1.5)
@@ -101,6 +101,24 @@ class ExportTests(unittest.TestCase):
         path, result = self.export(process=False)
         self.assertEqual(path.read_bytes()[:4], b"OggS")
         self.assertEqual(result["normalization"], "disabled")
+
+    def test_trim_and_loudnorm_are_independent(self):
+        silence = AudioSegment.silent(700, frame_rate=24000)
+        tone = Sine(400, sample_rate=24000).to_audio_segment(900).apply_gain(-26)
+        (silence + tone + silence).export(self.raw, format="wav").close()
+        for trim, normalize in ((False, False), (False, True), (True, False), (True, True)):
+            with self.subTest(trim=trim, normalize=normalize):
+                path, result = self.export("wav", trim_edges=trim, normalize=normalize)
+                self.assertEqual(result["duration_ms"] < 1600, trim)
+                if not trim:
+                    self.assertEqual(result["duration_ms"], 2300)
+                self.assertEqual(result["loudness"] is not None, normalize)
+                with path.open("rb") as source:
+                    audio = AudioSegment.from_wav(source)
+                if not normalize:
+                    self.assertAlmostEqual(audio.max_dBFS, tone.max_dBFS, delta=.05)
+                if not trim and not normalize:
+                    self.assertAlmostEqual(audio[700:1600].dBFS, tone.dBFS, delta=.05)
 
     def test_failed_encoder_preserves_destination_and_cleans_temp(self):
         path = self.root / "final.opus"; path.write_bytes(b"previous accepted audio")
@@ -135,6 +153,27 @@ class ExportTests(unittest.TestCase):
 
 
 class ProviderAndPipelineTests(unittest.TestCase):
+    @unittest.skipUnless(FFMPEG and FFPROBE, "Local FFmpeg and ffprobe required")
+    def test_word_without_cut_or_content_checks_exports_directly(self):
+        opts = pipeline.RunOptions(export_format="mp3", trim=False, loudnorm=False, duration=False,
+                                   text=False, gemini=False, silence=False, word_check=False)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(pipeline, "RUN_OPTIONS", opts), \
+                patch.object(pipeline, "OUTPUT_DIR", tmp), patch.object(pipeline, "REVIEW_DATA_FILE", str(Path(tmp)/"review.json")), \
+                patch.object(pipeline, "text_to_speech") as tts, patch.object(pipeline, "trim_to_word") as cut, \
+                patch.object(pipeline, "single_word_sanity_check") as sanity, patch.object(pipeline, "write_back"):
+            raw = Path(tmp)/"raw.wav"
+            Sine(400, sample_rate=24000).to_audio_segment(850).apply_gain(-18).export(raw, format="wav").close()
+            tts.return_value = str(raw)
+            row = {"_row":2, "text":"Birne", "mode":"Einzelwort", "filename":"birne.opus"}
+            pipeline.process_row(row, None, {}, None, None, dict(passed=0, review=0, failed=0, skipped=0))
+            self.assertFalse(tts.call_args.kwargs["single_word_mode"])
+            cut.assert_not_called()
+            sanity.assert_not_called()
+            self.assertEqual(row["filename"], "birne.mp3")
+            self.assertTrue((Path(tmp)/"birne.mp3").is_file())
+            self.assertEqual(row["qc_state"], "skipped")
+            self.assertEqual(row["status"], "passed")
+
     def test_word_request_uses_timestamps_and_model_specific_pause(self):
         response = Mock(status_code=200)
         response.json.return_value = {"audio_base64": base64.b64encode(b"\x01\x00" * 24000).decode(),

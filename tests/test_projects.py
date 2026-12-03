@@ -135,18 +135,25 @@ class ProjectTests(unittest.TestCase):
 
     def test_running_job_captures_project_and_child_environment(self):
         self.select(0)
+        options = {"export_format":"wav", "trim":False, "gemini":False}
         with patch.object(self.api, 'launch_job', return_value={}) as launch, patch.object(self.api, 'run_generation') as generate:
-            self.assertTrue(self.api.start([], True, '0')['ok'])
+            self.assertFalse(self.api.start([], True, '0', {"export_format":"exe"})['ok'])
+            self.assertFalse(self.api.start([], True, '0', {"gemini":"false"})['ok'])
+            launch.assert_not_called()
+            self.assertTrue(self.api.start([], True, '0', options)['ok'])
             callback = launch.call_args.args[0]
+            options["export_format"] = "mp3"
             self.select(22)
             callback()
             captured = generate.call_args.args[4]
+            settings = generate.call_args.args[5]
             self.assertEqual(captured['id'], '0')
         process = Mock(stdout=io.StringIO(''))
         process.wait.return_value = 0
         with patch('webui_api.subprocess.Popen', return_value=process) as popen:
-            self.api.run_generation(project=captured)
+            self.api.run_generation(project=captured, run_options=settings)
         env = popen.call_args.kwargs['env']
+        self.assertEqual(json.loads(env["TTS_RUN_OPTIONS"]), pipeline.RunOptions(export_format="wav", trim=False, gemini=False).to_dict())
         self.assertEqual(env['TTS_WORKSHEET_ID'], '0')
         self.assertEqual(env['SHEET_NAME'], 'Bestand')
         self.assertEqual(env['SPREADSHEET_ID'], 'offline')

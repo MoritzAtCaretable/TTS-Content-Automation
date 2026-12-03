@@ -118,12 +118,13 @@ class ReviewTests(unittest.TestCase):
         for model in ('eleven_flash_v2_5', 'eleven_v4'):
             with self.subTest(model=model), patch.object(self.api,'run_generation',return_value={'message':'done'}) as generate:
                 self.perform('regenerate',{'model':model})
-            generate.assert_called_once_with([{'id':'apple','text':'Apfel','mode':'word','filename':'apple.opus'}],str(self.root),model,pipeline.VOICE_ID)
+            generate.assert_called_once_with([{'id':'apple','text':'Apfel','mode':'word','filename':'apple.opus'}],str(self.root),model,pipeline.VOICE_ID,run_options=pipeline.RunOptions().to_dict())
 
     def test_recheck_reuses_audio_without_tts_and_publishes_only_pass(self):
         # Verification and provider QC are isolated; actual exporter is tested above.
+        pipeline._save_review_entry(dict(self.entry, run_options={'gemini':False}), key='test')
         self.service.whisper_model=object()
-        with patch.object(self.service,'verify',return_value={}),patch.object(pipeline,'ENABLE_GEMINI_CHECK',False), \
+        with patch.object(self.service,'verify',return_value={}), \
              patch.object(pipeline,'quality_check',return_value=QualityResult({'text':CheckResult('failed','Falsches Wort')})) as qc, \
              patch.object(pipeline,'text_to_speech') as tts, patch.object(self.service,'publish') as publish:
             self.perform('recheck');publish.assert_not_called();tts.assert_not_called()
@@ -132,6 +133,28 @@ class ReviewTests(unittest.TestCase):
             self.perform('recheck');publish.assert_called_once();tts.assert_not_called()
             self.assertEqual(self.service.entry('test')['status'],'passed')
             self.assertTrue(qc.call_args.kwargs['skip_silence'])
+
+    def test_wav_without_loudnorm_survives_review_and_format_switch(self):
+        opts = pipeline.RunOptions(export_format="wav", trim=False, loudnorm=False, duration=False,
+                                   text=False, gemini=False, silence=False, word_check=False)
+        target = self.root / "apple.wav"
+        entry = dict(self.entry, filename=target.name, target_path=str(target), run_options=opts.to_dict())
+        pipeline._save_review_entry(entry, key="test")
+        self.mocks[5].return_value = (Mock(), {}, [dict(entry, _row=9)])
+        self.perform("trim", {"start": .15, "end": 1.3, "source": "original"})
+        with patch.object(pipeline.whisper, "load_model") as whisper, patch.object(pipeline.genai, "Client") as gemini:
+            self.perform("recheck")
+            whisper.assert_not_called()
+            gemini.assert_not_called()
+        self.assertEqual(self.service.entry("test")["qc"]["checks"]["export"]["details"]["codec"], "pcm_s16le")
+        self.assertEqual(self.service.entry("test")["sync_updates"]["qc_state"], "skipped")
+        self.assertEqual(target.read_bytes()[:4], b"RIFF")
+        with patch.object(self.api, "run_generation", return_value={}) as generate:
+            self.perform("regenerate")
+            self.assertEqual(generate.call_args.kwargs["run_options"], opts.to_dict())
+        self.mocks[5].return_value = (Mock(), {}, [dict(entry, _row=9, filename="apple.mp3")])
+        with self.assertRaisesRegex(ValueError, "Dateiname"):
+            self.perform("status", {"status": "passed"})
 
     def test_corrupt_journal_is_never_overwritten(self):
         path=self.root/'review.json';path.write_text('{broken')
@@ -184,9 +207,28 @@ class JobTests(unittest.TestCase):
 
     def test_empty_sheet_does_not_load_models(self):
         with patch.object(pipeline,'open_sheet',return_value=(Mock(),{'id':1,'text':2,'status':3},[])), \
-             patch.object(pipeline,'ELEVENLABS_API_KEY','offline'),patch.object(pipeline,'ENABLE_GEMINI_CHECK',False), \
+             patch.object(pipeline,'ELEVENLABS_API_KEY','offline'),patch.object(pipeline,'RUN_OPTIONS',pipeline.RunOptions(gemini=False)), \
              patch.object(pipeline.whisper,'load_model') as load,patch.dict('os.environ',{'TTS_SELECTION':''}), \
              tempfile.TemporaryDirectory() as tmp,patch.object(pipeline,'OUTPUT_DIR',tmp),patch.object(pipeline,'REVIEW_DIR',tmp):
             pipeline.main();load.assert_not_called()
+
+    def test_batch_with_asr_and_gemini_disabled_needs_neither_model_nor_gemini_key(self):
+        row = {"_row":2, "id":"a", "text":"Birne", "mode":"Normal", "status":"todo"}
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(pipeline, 'RUN_OPTIONS', pipeline.RunOptions(text=False, gemini=False)), \
+                patch.object(pipeline, 'ELEVENLABS_API_KEY', 'offline'), patch.object(pipeline, 'GEMINI_API_KEY', ''), \
+                patch.object(pipeline, 'open_sheet', return_value=(Mock(), {'id':1,'text':2,'status':3}, [row])), \
+                patch.object(pipeline, 'OUTPUT_DIR', tmp), patch.object(pipeline, 'REVIEW_DIR', tmp), \
+                patch.object(pipeline, 'REVIEW_DATA_FILE', str(Path(tmp)/'review.json')), \
+                patch.object(pipeline, 'generate_review_html', return_value=('test.html', 1)), \
+                patch.object(pipeline, 'get_elevenlabs_character_count', return_value=None), \
+                patch.object(pipeline, 'DELAY_BETWEEN_REQUESTS', 0), patch.dict('os.environ', {'TTS_SELECTION':''}), \
+                patch.object(pipeline.whisper, 'load_model') as whisper, patch.object(pipeline.genai, 'Client') as gemini, \
+                patch.object(pipeline, 'process_row') as generate:
+            pipeline.main(only_rows=[2])
+            whisper.assert_not_called()
+            gemini.assert_not_called()
+            generate.assert_called_once()
+            self.assertEqual(generate.call_args.args[3:5], (None, None))
 
 if __name__=='__main__':unittest.main()

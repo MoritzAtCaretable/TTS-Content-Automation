@@ -93,6 +93,7 @@
       // Menus inside a modal must join its top layer; page menus avoid scroll clipping.
       (this.select.closest('dialog[open]') || document.body).append(this.menu);
       const bounds = this.button.getBoundingClientRect();
+      this.openBounds = bounds;
       const width = Math.min(Math.max(bounds.width, 220), window.innerWidth - 24);
       const below = window.innerHeight - bounds.bottom - 14, above = bounds.top - 14;
       const upward = below < 180 && above > below;
@@ -199,7 +200,10 @@
     if (opened && event.target !== opened.button && !opened.menu.contains(event.target)) opened.close();
   });
   document.addEventListener('scroll', event => {
-    if (opened && !opened.menu.contains(event.target)) opened.close();
+    if (!opened || opened.menu.contains(event.target)) return;
+    // Focusing an offscreen field can deliver a scroll event after the menu was positioned.
+    const bounds = opened.button.getBoundingClientRect();
+    if (bounds.top !== opened.openBounds.top || bounds.left !== opened.openBounds.left) opened.close();
   }, true);
   window.addEventListener('resize', () => opened?.close());
 })();
